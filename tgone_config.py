@@ -5,6 +5,12 @@ import json
 
 load_dotenv(dotenv_path='rely.env')
 
+from shared_config import SharedConfig  # noqa: E402
+SharedConfig.load(True)
+
+CONTROL_CHAT_ID = -1004237132658
+CONTROL_TOPIC_ID = int(SharedConfig.get("board_id", 0),0)
+
 
 BOT_MODE = os.getenv("BOT_MODE", "webhook").lower()
 WEBHOOK_HOST = os.getenv("WEBHOOK_HOST")
@@ -43,20 +49,55 @@ MYSQL_DB_PORT   = int(config.get('db_port', os.getenv('MYSQL_DB_PORT', 3306)))
 
 POSTGRES_DSN = os.getenv("POSTGRES_DSN")
 
-KEY_USER_ID     = int(config.get('key_user_id', os.getenv('KEY_USER_ID', 0)))
-KEY_USER_PHONE     = config.get('key_user_phone', os.getenv('KEY_USER_PHONE', ''))
+KEY_USER_ID     = int(
+    os.getenv('KEY_USER_ID')
+    or SharedConfig.get("key_man_id")
+    or config.get('key_user_id')
+    or 0
+)
 
-BOT_TOKEN       = config.get('bot_token', os.getenv('BOT_TOKEN', ''))
-SWITCHBOT_USERNAME = os.getenv("SWITCHBOT_USERNAME", "")
-# TARGET_GROUP_ID = int(config.get('target_group_id', os.getenv('TARGET_GROUP_ID', 0)))
-# TARGET_GROUP_ID_FROM_BOT = int(config.get('target_group_id_from_bot', os.getenv('TARGET_GROUP_ID_FROM_BOT', 0)))
+KEY_USER_PHONE     = str(
+    os.getenv('KEY_USER_PHONE')
+    or SharedConfig.get("key_user_phone")
+    or config.get('key_user_phone')
+    or ''
+)
+
+BOT_TOKEN     = str(
+    os.getenv('BOT_TOKEN')
+    or SharedConfig.get("my_bot_token")
+    or config.get('bot_token')
+    or ''
+)
+
+
+
 
 s_raw = os.getenv("SWITCHBOT_CONFIGURATION")
-s_conf = json.loads(s_raw)
-SWITCHBOT_CHAT_ID: int = s_conf["chat_id"]
-SWITCHBOT_THREAD_ID: int = s_conf["thread_id"]
-SWITCHBOT_TOKEN: str = s_conf["switchbot_token"]
-SWITCHBOT_USERNAME = s_conf["switchbot_username"]
+if s_raw:
+    s_conf = json.loads(s_raw)
+else:
+    s_conf = {}
+
+
+SWITCHBOT_TOKEN     = str(
+    os.getenv('SWITCHBOT_TOKEN')
+    or SharedConfig.get("switch_bot_token")
+    or s_conf["switchbot_token"]
+    or ''
+)
+
+SWITCHBOT_USERNAME     = str(
+    os.getenv('SWITCHBOT_USERNAME')
+    or SharedConfig.get("switch_bot_username")
+    or s_conf["switchbot_username"]
+    or ''
+)
+
+
+
+
+
 
 version = "0.1.2"
 

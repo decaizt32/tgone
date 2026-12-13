@@ -20,7 +20,7 @@ from aiogram.filters import Command
 from aiohttp import web
 from aiogram.webhook.aiohttp_server import SimpleRequestHandler, setup_application
 # Load environment configuration explicitly before application components.
-from tgone_config import API_ID, API_HASH, BOT_TOKEN, SWITCHBOT_USERNAME, PHONE_NUMBER, BOT_MODE, WEBHOOK_HOST, WEBHOOK_PATH, SESSION_STRING, KEY_USER_PHONE, KEY_USER_ID, MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DB, MYSQL_DB_PORT, config
+from tgone_config import CONTROL_CHAT_ID, CONTROL_TOPIC_ID,API_ID, API_HASH, BOT_TOKEN, SWITCHBOT_USERNAME, PHONE_NUMBER, BOT_MODE, WEBHOOK_HOST, WEBHOOK_PATH, SESSION_STRING, KEY_USER_PHONE, KEY_USER_ID, MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DB, MYSQL_DB_PORT, config
 from utils import MediaUtils
 from tgone_mysql import MySQLPool
 from human_bot_operator import HumanBotOperator
@@ -33,10 +33,7 @@ from telethon.errors.common import TypeNotFoundError
 from telethon.errors import FloodWaitError, UsernameNotOccupiedError, UsernameInvalidError
 import traceback
 
-from shared_config import SharedConfig  # noqa: E402
-SharedConfig.load(True)
-CONTROL_CHAT_ID = -1004237132658
-CONTROL_TOPIC_ID = int(SharedConfig.get("board_id"),0)
+
 
 
 TGSOURCE_CHAT_ID = 777000               # Telegram 服务讯息

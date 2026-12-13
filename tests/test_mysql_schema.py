@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, patch
 
 
 class MySQLSchemaTests(unittest.IsolatedAsyncioTestCase):
-    def load_initializer(self, execute, existing_tables=None):
+    def load_initializer(self, execute, existing_tables=None, existing_columns=None):
         # Load only the schema method without importing configured Telegram clients.
         tree = ast.parse((Path(__file__).resolve().parents[1] / "utils.py").read_text())
         media_utils = next(node for node in tree.body if isinstance(node, ast.ClassDef)
@@ -14,7 +14,10 @@ class MySQLSchemaTests(unittest.IsolatedAsyncioTestCase):
         method = next(node for node in media_utils.body if isinstance(node, ast.AsyncFunctionDef)
                       and node.name == "ensure_database_tables")
         namespace = {"MySQLPool": SimpleNamespace(
-            execute=execute, fetchall=AsyncMock(return_value=existing_tables or []),
+            execute=execute, fetchall=AsyncMock(side_effect=[
+                existing_tables or [],
+                [{"column_name": "created_at"}] if existing_columns is None else existing_columns,
+            ]),
         )}
         exec(compile(ast.Module(body=[method], type_ignores=[]), "<mysql schema>", "exec"), namespace)
         return namespace["ensure_database_tables"]
@@ -40,6 +43,7 @@ class MySQLSchemaTests(unittest.IsolatedAsyncioTestCase):
         for column in ("phone", "api_id", "api_hash", "topic_id", "api_url", "check_status"):
             self.assertIn(f"`{column}`", statements["bot"])
         self.assertIn("`bot_title` varchar(120)", statements["bot"])
+        self.assertIn("`created_at` timestamp NULL DEFAULT current_timestamp()", statements["bot"])
         self.assertIn("FULLTEXT KEY `content_seg` (`content_seg`)", statements["sora_content"])
         self.assertIn("`entity_id` varchar(50)", statements["sora_content"])
         self.assertIn("UNIQUE KEY `uniq_file_uid` (`file_unique_id`,`bot_id`)", statements["file_records"])
@@ -74,3 +78,14 @@ class MySQLSchemaTests(unittest.IsolatedAsyncioTestCase):
         check = next(node for node in main.body if isinstance(node, ast.Try))
         self.assertIn("await MediaUtils.ensure_database_tables()", ast.unparse(check))
         self.assertIn("await notify_mysql_error()", ast.unparse(check.handlers[0]))
+
+    async def test_existing_bot_missing_created_at_is_migrated(self):
+        names = {"animation", "bot", "document", "file_extension", "file_records", "photo", "sora_content", "video", "media_auto_send", "sora_media"}
+        execute = AsyncMock(return_value=True)
+        await self.load_initializer(
+            execute, [{"table_name": name} for name in names], existing_columns=[],
+        )()
+        execute.assert_awaited_once_with(
+            "ALTER TABLE `bot` ADD COLUMN `created_at` timestamp NULL DEFAULT current_timestamp()",
+            raise_on_error=True,
+        )

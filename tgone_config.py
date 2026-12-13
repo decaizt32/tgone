@@ -33,6 +33,16 @@ try:
 except Exception as e:
     print(f"⚠️ 無法解析 CONFIGURATION：{e}")
 
+# Keep media mirror settings available when CONFIGURATION is split into env vars.
+for config_key, env_key in (
+    ('mirror_bot', 'MIRROR_BOT'),
+    ('mirror_queue_size', 'MIRROR_QUEUE_SIZE'),
+    ('mirror_forward_interval', 'MIRROR_FORWARD_INTERVAL'),
+):
+    env_value = os.getenv(env_key)
+    if config_key not in config and env_value is not None:
+        config[config_key] = env_value
+
 API_ID          = int(config.get('api_id', os.getenv('API_ID', 0)))
 API_HASH        = config.get('api_hash', os.getenv('API_HASH', ''))
 SESSION_STRING  = os.getenv("USER_SESSION_STRING")

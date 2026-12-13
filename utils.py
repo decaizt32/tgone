@@ -377,8 +377,7 @@ class MediaUtils:
         sql = """
             SELECT *
             FROM `bot`
-            WHERE bot_id != user_id
-              AND bot_token != ''
+            WHERE (bot_id = user_id OR (bot_id != user_id AND bot_token != ''))
               AND work_status != 'ban'
             ORDER BY `bot`.`work_status` DESC
         """
@@ -792,7 +791,7 @@ class MediaUtils:
     # ================= 数据库表初始化 =================
     @staticmethod
     async def ensure_database_tables():
-        """确保所有必需的数据库表存在，若不存在则创建"""
+        """创建缺失的表，并为已有 bot 表补齐 created_at。"""
         # Schema supplied by the deployment SQL dump; indexes are part of CREATE.
         tables_sql = {
             "animation": """
@@ -838,6 +837,7 @@ class MediaUtils:
               `api_url` text DEFAULT NULL,
               `check_group` int(11) NOT NULL DEFAULT 0,
               `topic_id` int(11) DEFAULT NULL,
+              `created_at` timestamp NULL DEFAULT current_timestamp(),
               PRIMARY KEY (`bot_id`)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
             """,
@@ -1031,6 +1031,25 @@ class MediaUtils:
             except Exception as e:
                 print(f"❌ 创建表 `{table_name}` 失败: {e}")
                 raise
+
+        if "bot" in existing_names:
+            columns = await MySQLPool.fetchall(
+                "SELECT COLUMN_NAME AS column_name FROM information_schema.columns "
+                "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'bot' "
+                "AND COLUMN_NAME = 'created_at'",
+                error_tag="startup_mysql_bot_columns",
+            )
+            if columns is None:
+                raise RuntimeError("无法查询 bot 表字段，停止初始化")
+            if not columns:
+                updated = await MySQLPool.execute(
+                    "ALTER TABLE `bot` ADD COLUMN `created_at` "
+                    "timestamp NULL DEFAULT current_timestamp()",
+                    raise_on_error=True,
+                )
+                if not updated:
+                    raise RuntimeError("无法为 bot 表添加 created_at")
+                print("✅ 已为表 `bot` 添加字段 `created_at`")
 
 
     

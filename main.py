@@ -24,7 +24,7 @@ from tgone_config import CONTROL_CHAT_ID, CONTROL_TOPIC_ID,API_ID, API_HASH, BOT
 from utils import MediaUtils
 from tgone_mysql import MySQLPool
 from human_bot_operator import HumanBotOperator
-from telethon.tl.functions.contacts import ImportContactsRequest
+from telethon.tl.functions.contacts import AddContactRequest, ImportContactsRequest
 from telethon.tl.types import InputPhoneContact
 from telethon.tl.functions.account import GetAuthorizationsRequest, ResetAuthorizationRequest
 from telethon.tl.types import Message
@@ -408,9 +408,9 @@ async def sync_bot():
 
     """
     先从 tgone 输入 /sync_bot 同步和 tg bot 的状态, 再到 lz 去同步 mysql / pg 的 bot 状态
-    1.先从 tgone_mysql 取出机器人信息（SELECT * FROM `bot` where bot_id !=user_id and bot_token !="" and work_status != 'ban' 
-ORDER BY `bot`.`work_status` DESC)
-    2.使用 telethon 验证 bot_name 是否有效 （client.get_entity(bot_name)），如果无效则更新数据库 work_status = 'ban'，如果有效则更新 work_status = 'used' 
+    1.读取未标记 ban 的用户账号，以及有 token 的机器人。
+    2.bot_id = user_id 时添加联系人；否则验证机器人并发送 /start。
+    3.成功更新 work_status = 'used'，失败更新为 'ban'。
     """
 
     rows = await media_utils.fetch_bot_info_list()
@@ -421,6 +421,17 @@ ORDER BY `bot`.`work_status` DESC)
         print(f"验证机器人 {bot_name} (ID: {bot_id})...", flush=True)
         try:
             entity = await user_client.get_entity(bot_name)
+
+            if int(bot_id) == int(row['user_id']):
+                await user_client(AddContactRequest(
+                    id=entity,
+                    first_name=getattr(entity, "first_name", None) or bot_name,
+                    last_name=getattr(entity, "last_name", None) or "",
+                    phone="",
+                ))
+                print(f"✅ 已添加联系人：{bot_name} (ID: {bot_id})", flush=True)
+                await media_utils.update_bot_status(bot_id, 'used')
+                continue
 
             # 额外校验：解析成功不代表可用（可能被 Telegram ToS 封禁/限制）
             if not getattr(entity, "bot", False):

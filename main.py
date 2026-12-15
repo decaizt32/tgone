@@ -20,7 +20,7 @@ from aiogram.filters import Command
 from aiohttp import web
 from aiogram.webhook.aiohttp_server import SimpleRequestHandler, setup_application
 # Load environment configuration explicitly before application components.
-from tgone_config import SWITCHBOT_TOKEN,CONTROL_CHAT_ID, CONTROL_TOPIC_ID,API_ID, API_HASH, BOT_TOKEN, SWITCHBOT_USERNAME, PHONE_NUMBER, BOT_MODE, WEBHOOK_HOST, WEBHOOK_PATH, SESSION_STRING, KEY_USER_PHONE, KEY_USER_ID, MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DB, MYSQL_DB_PORT, config
+from tgone_config import SWITCHBOT_TOKEN,CONTROL_CHAT_ID, CONTROL_TOPIC_ID,API_ID, API_HASH, BOT_TOKEN, SWITCHBOT_USERNAME, PHONE_NUMBER, BOT_NAME, BOT_MODE, WEBHOOK_HOST, WEBHOOK_PATH, SESSION_STRING, KEY_USER_PHONE, KEY_USER_ID, MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DB, MYSQL_DB_PORT, config
 from utils import MediaUtils
 from tgone_mysql import MySQLPool
 from human_bot_operator import HumanBotOperator
@@ -726,7 +726,7 @@ async def main():
 
         control_text += f"✅ Bot token 正常：@{bot_info.username}\n"
     except TelegramUnauthorizedError:
-        send_message_text = "‼️ Bot token 錯誤或已失效"
+        send_message_text = f"‼️ BOT_NAME={BOT_NAME} : Bot token 錯誤或已失效"
         print(send_message_text, flush=True)
         await send_switchbot_message(send_message_text)
         await asyncio.sleep(3000)
@@ -734,7 +734,7 @@ async def main():
         
         
     except Exception as e:
-        send_message_text = f"‼️ [line:707] {e}"
+        send_message_text = f"‼️ [line:707]BOT_NAME={BOT_NAME} : {e} "
         print(f"{send_message_text}", flush=True)
         await send_switchbot_message(send_message_text)
         await asyncio.sleep(3000)

@@ -80,6 +80,13 @@ BOT_TOKEN     = str(
     or ''
 )
 
+BOT_NAME    = str(
+    os.getenv('BOT_NAME')
+    or SharedConfig.get("my_bot_name")
+    or config.get('bot_name')
+    or ''
+)
+
 
 
 

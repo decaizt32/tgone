@@ -584,7 +584,7 @@ async def say_hello():
     target = await user_client.get_entity(KEY_USER_ID)     # 7550420493
 
     me = await user_client.get_me()
-    send_message_text = f"[TGONE] <code>{me.id}</code> - {me.first_name} {me.last_name or ''} {me.phone or ''}。我在执行TGONE任务！"
+    send_message_text = f"✅ [TGONE] <code>{me.id}</code> - {me.first_name} {me.last_name or ''} {me.phone or ''}。我在执行TGONE任务！"
 
     await user_client.send_message(target, send_message_text, parse_mode='html') 
 
@@ -698,11 +698,15 @@ async def main():
         TARGET_GROUP_ID = int(bot_info.id)
         print(f"Bot token 正常：@{bot_info.username}")
     except TelegramUnauthorizedError:
-        print("‼️Bot token 錯誤或已失效")
-        raise
+        send_message_text = "‼️ Bot token 錯誤或已失效"
+        print(send_message_text, flush=True)
+        await send_control_message(send_message_text)
+        exit(1)
         
     except Exception as e:
-        print(f"‼️Bot token 錯誤或已失效：{e}", flush=True)
+        send_message_text = f"‼️ {e}"
+        print(f"{send_message_text}", flush=True)
+        await send_control_message(send_message_text)
         exit(1)
 
 # 10.1 Telethon “人类账号” 登录

@@ -704,7 +704,7 @@ async def main():
         exit(1)
         
     except Exception as e:
-        send_message_text = f"‼️ {e}"
+        send_message_text = f"‼️ [line:707] {e}"
         print(f"{send_message_text}", flush=True)
         await send_control_message(send_message_text)
         exit(1)

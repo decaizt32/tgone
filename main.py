@@ -755,7 +755,7 @@ async def main():
 
 
         control_text += f"✅ 啟動 Webhook 模式\n"
-        
+        await send_switchbot_message(control_text)
 
         app = web.Application()
         app.router.add_get("/", media_utils.health)  # ✅ 健康检查路由
@@ -768,8 +768,8 @@ async def main():
         # ✅ Render 环境用 PORT，否则本地用 8080
         port = int(os.environ.get("PORT", 8080))
         await web._run_app(app, host="0.0.0.0", port=port)
-        control_text += f"✅ 啟動 Polling 模式\n"
-        await send_switchbot_message(control_text)
+        
+  
 
     else:
         dp.startup.register(on_startup_poll)

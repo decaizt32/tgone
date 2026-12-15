@@ -701,6 +701,8 @@ async def main():
     )
     print("\n\n----------------\n🚀 TGONE 正在启动...\n----------------\n", flush=True)
 
+    control_text = ""
+
     try:
         result = await MySQLPool.fetchone(
             "SELECT 1 AS connected, DATABASE() AS db_name",
@@ -713,7 +715,7 @@ async def main():
         await notify_mysql_error()
         raise
     print(f"✅ MySQL 连接成功，数据库：{result['db_name']}", flush=True)
-
+    control_text += f"✅ MySQL 连接成功，数据库：{result['db_name']}\n"
 
 
 
@@ -721,16 +723,22 @@ async def main():
         bot_info = await bot_client.get_me()
         TARGET_GROUP_ID = int(bot_info.id)
         print(f"Bot token 正常：@{bot_info.username}")
+
+        control_text += f"✅ Bot token 正常：@{bot_info.username}\n"
     except TelegramUnauthorizedError:
         send_message_text = "‼️ Bot token 錯誤或已失效"
         print(send_message_text, flush=True)
         await send_switchbot_message(send_message_text)
+        await asyncio.sleep(3000)
+        exit(1)
         
         
     except Exception as e:
         send_message_text = f"‼️ [line:707] {e}"
         print(f"{send_message_text}", flush=True)
         await send_switchbot_message(send_message_text)
+        await asyncio.sleep(3000)
+        exit(1)
         
     # 10.1 Telethon “人类账号” 登录
     await initialize_userbot()
@@ -744,6 +752,9 @@ async def main():
         asyncio.create_task(run_telethon())
         dp.startup.register(on_startup)
         print("🚀 啟動 Webhook 模式")
+
+
+        control_text += f"✅ 啟動 Webhook 模式\n"
         
 
         app = web.Application()
@@ -757,10 +768,16 @@ async def main():
         # ✅ Render 环境用 PORT，否则本地用 8080
         port = int(os.environ.get("PORT", 8080))
         await web._run_app(app, host="0.0.0.0", port=port)
+        control_text += f"✅ 啟動 Polling 模式\n"
+        await send_switchbot_message(control_text)
+
     else:
         dp.startup.register(on_startup_poll)
         print("🚀 啟動 Polling 模式")
+
+        control_text += f"✅ 啟動 Polling 模式\n"
         t = asyncio.create_task(run_telethon())
+        await send_switchbot_message(control_text)
        
         await run_aiogram_polling()
         t.cancel()

@@ -20,7 +20,7 @@ from aiogram.filters import Command
 from aiohttp import web
 from aiogram.webhook.aiohttp_server import SimpleRequestHandler, setup_application
 # Load environment configuration explicitly before application components.
-from tgone_config import CONTROL_CHAT_ID, CONTROL_TOPIC_ID,API_ID, API_HASH, BOT_TOKEN, SWITCHBOT_USERNAME, PHONE_NUMBER, BOT_MODE, WEBHOOK_HOST, WEBHOOK_PATH, SESSION_STRING, KEY_USER_PHONE, KEY_USER_ID, MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DB, MYSQL_DB_PORT, config
+from tgone_config import SWITCHBOT_TOKEN,CONTROL_CHAT_ID, CONTROL_TOPIC_ID,API_ID, API_HASH, BOT_TOKEN, SWITCHBOT_USERNAME, PHONE_NUMBER, BOT_MODE, WEBHOOK_HOST, WEBHOOK_PATH, SESSION_STRING, KEY_USER_PHONE, KEY_USER_ID, MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DB, MYSQL_DB_PORT, config
 from utils import MediaUtils
 from tgone_mysql import MySQLPool
 from human_bot_operator import HumanBotOperator
@@ -146,6 +146,27 @@ async def keep_alive_ping():
             print(err, flush=True)
 
         await asyncio.sleep(120)  # 每 5 分鐘 ping 一次
+
+
+async def send_switchbot_message(message_text: str):
+    if SWITCHBOT_TOKEN:
+        switchbot = Bot(
+            token=SWITCHBOT_TOKEN,
+            default=DefaultBotProperties(parse_mode=ParseMode.HTML)
+        )
+        try:
+            await switchbot.send_message(
+                chat_id=CONTROL_CHAT_ID,
+                message_thread_id=CONTROL_TOPIC_ID,
+                text=message_text,
+                parse_mode="html"
+            )
+        except Exception as exc:
+            print(f"❌ Failed to send message: {exc}", flush=True)
+        finally:
+            await switchbot.session.close()
+    else:
+        print("❌ No SWITCHBOT_TOKEN found, skipping hello to X-Man bot.", flush=True)
 
 
 async def send_control_message(message_text: str):
@@ -693,11 +714,7 @@ async def main():
         raise
     print(f"✅ MySQL 连接成功，数据库：{result['db_name']}", flush=True)
 
-    # 10.1 Telethon “人类账号” 登录
-    await initialize_userbot()
-    asyncio.create_task(media_utils.heartbeat())
-    asyncio.create_task(ping_keepalive_task())
-    asyncio.create_task(database_keepalive_task())
+
 
 
     try:
@@ -707,15 +724,19 @@ async def main():
     except TelegramUnauthorizedError:
         send_message_text = "‼️ Bot token 錯誤或已失效"
         print(send_message_text, flush=True)
-        await send_control_message(send_message_text)
+        await send_switchbot_message(send_message_text)
         
         
     except Exception as e:
         send_message_text = f"‼️ [line:707] {e}"
         print(f"{send_message_text}", flush=True)
-        await send_control_message(send_message_text)
+        await send_switchbot_message(send_message_text)
         
-
+    # 10.1 Telethon “人类账号” 登录
+    await initialize_userbot()
+    asyncio.create_task(media_utils.heartbeat())
+    asyncio.create_task(ping_keepalive_task())
+    asyncio.create_task(database_keepalive_task())
 
     
     

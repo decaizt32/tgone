@@ -693,6 +693,13 @@ async def main():
         raise
     print(f"✅ MySQL 连接成功，数据库：{result['db_name']}", flush=True)
 
+    # 10.1 Telethon “人类账号” 登录
+    await initialize_userbot()
+    asyncio.create_task(media_utils.heartbeat())
+    asyncio.create_task(ping_keepalive_task())
+    asyncio.create_task(database_keepalive_task())
+
+
     try:
         bot_info = await bot_client.get_me()
         TARGET_GROUP_ID = int(bot_info.id)
@@ -701,19 +708,15 @@ async def main():
         send_message_text = "‼️ Bot token 錯誤或已失效"
         print(send_message_text, flush=True)
         await send_control_message(send_message_text)
-        exit(1)
+        
         
     except Exception as e:
         send_message_text = f"‼️ [line:707] {e}"
         print(f"{send_message_text}", flush=True)
         await send_control_message(send_message_text)
-        exit(1)
+        
 
-# 10.1 Telethon “人类账号” 登录
-    await initialize_userbot()
-    asyncio.create_task(media_utils.heartbeat())
-    asyncio.create_task(ping_keepalive_task())
-    asyncio.create_task(database_keepalive_task())
+
     
     
     if BOT_MODE == "webhook":

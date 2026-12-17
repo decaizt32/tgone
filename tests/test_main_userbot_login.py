@@ -18,13 +18,15 @@ class UserbotLoginTests(unittest.IsolatedAsyncioTestCase):
         namespace = {
             "TARGET_GROUP_ID": 456, "TARGET_GROUP_ID_FROM_BOT": 0,
             "bot_client": object(), "lz_var_start_time": 0, "config": {},
-            "send_control_message": AsyncMock(),
+            "notification_service": SimpleNamespace(
+                send_switchbot_message=AsyncMock(), say_hello=AsyncMock(),
+            ),
             "user_client": client, "PHONE_NUMBER": "test",
             "media_utils": SimpleNamespace(
                 start_media_forward_worker=Mock(), set_bot_info=AsyncMock(),
                 man_id=123, man_username="test_user", bot_id=456, bot_username="test_bot",
             ),
-            "say_hello": AsyncMock(), "asyncio": SimpleNamespace(create_task=Mock()),
+            "asyncio": SimpleNamespace(create_task=Mock()),
             "hourly_time_check_task": Mock(),
         }
         namespace["MediaUtils"] = Mock(return_value=namespace["media_utils"])
@@ -37,6 +39,9 @@ class UserbotLoginTests(unittest.IsolatedAsyncioTestCase):
         client.is_user_authorized.assert_awaited_once()
         client.get_me.assert_awaited_once()
         namespace["media_utils"].set_bot_info.assert_awaited_once()
+        namespace["notification_service"].say_hello.assert_awaited_once()
+        self.assertEqual(namespace["MediaUtils"].call_args.kwargs["control_notifier"],
+                         namespace["notification_service"].send_switchbot_message)
         self.assertEqual(namespace["TARGET_GROUP_ID_FROM_BOT"], 123)
         self.assertEqual(namespace["MediaUtils"].call_args.kwargs["target_group_id"], 456)
         self.assertEqual(namespace["MediaUtils"].call_args.kwargs["target_group_id_from_bot"], 123)
@@ -57,7 +62,7 @@ class UserbotLoginTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(RuntimeError):
                     await namespace["initialize_userbot"]()
                 namespace["media_utils"].start_media_forward_worker.assert_not_called()
-                namespace["say_hello"].assert_not_awaited()
+                namespace["notification_service"].say_hello.assert_not_awaited()
                 namespace["MediaUtils"].assert_not_called()
                 client.disconnect.assert_awaited_once()
 

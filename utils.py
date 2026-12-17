@@ -1092,7 +1092,7 @@ class MediaUtils:
     async def send_media_by_file_unique_id(self,client, to_user_id, file_unique_id, client_type, msg_id):
         ext_row = []
         send_bot_id = 0
-        print(f"👇-send_media_by_file_unique_id-",flush=True)
+        print(f"👇-----send_media_by_file_unique_id-",flush=True)
         print(f"【🚹】【1】[{file_unique_id}]开始处理 file_unique_id= {file_unique_id} ，先查询是否有该 file_unqiue_id 是否在库 , 目标用户：{to_user_id}",flush=True)
         try:
             
@@ -1161,7 +1161,7 @@ class MediaUtils:
                     else:
                         await client.send_message(to_user_id, text, reply_to=msg_id)
 
-                    await self.insert_media_auto_send(chat_id="-1002107818319",message_thread_id=3234,text=file_unique_id,type_= "lack",bot="ly120bot")
+                    # await self.insert_media_auto_send(chat_id="-1002107818319",message_thread_id=3234,text=file_unique_id,type_= "lack",bot="ly120bot")
 
                     # 完全没有
                     # 如果 file_unqiue_id 的开头不是 X_
@@ -2341,7 +2341,14 @@ class MediaUtils:
                 print(f"【👦】🚫 跳过：该媒体来自受保护频道 msg.id = {msg.id}", flush=True)
                 return  # ⚠️ 不处理，直接跳出
             except Exception as e:
-                print(f"【👦】❌ 其他发送失败 TARGET_GROUP_ID={self.target_group_id} ：{e}", flush=True)
+                error_text = f"【👦】❌ 其他发送失败 TARGET_GROUP_ID={self.target_group_id} ：{e}"
+                print(error_text, flush=True)
+                
+                if self.control_notifier is not None:
+                    try:
+                        await self.control_notifier(error_text)
+                    except Exception as notify_e:
+                        print(f"【👦】❌ 发送控制通知失败：{notify_e}", flush=True)
                 return
             
            

@@ -22,6 +22,7 @@ from aiogram.webhook.aiohttp_server import SimpleRequestHandler, setup_applicati
 # Load environment configuration explicitly before application components.
 from tgone_config import SWITCHBOT_TOKEN,CONTROL_CHAT_ID, CONTROL_TOPIC_ID,API_ID, API_HASH, BOT_TOKEN, SWITCHBOT_USERNAME, PHONE_NUMBER, BOT_NAME, BOT_MODE, WEBHOOK_HOST, WEBHOOK_PATH, SESSION_STRING, KEY_USER_PHONE, KEY_USER_ID, MYSQL_HOST, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DB, MYSQL_DB_PORT, config
 from utils import MediaUtils
+from notification_service import NotificationService
 from tgone_mysql import MySQLPool
 from human_bot_operator import HumanBotOperator
 from telethon.tl.functions.contacts import AddContactRequest, ImportContactsRequest
@@ -148,42 +149,10 @@ async def keep_alive_ping():
         await asyncio.sleep(120)  # 每 5 分鐘 ping 一次
 
 
-async def send_switchbot_message(message_text: str):
-    if SWITCHBOT_TOKEN:
-        switchbot = Bot(
-            token=SWITCHBOT_TOKEN,
-            default=DefaultBotProperties(parse_mode=ParseMode.HTML)
-        )
-        try:
-            await switchbot.send_message(
-                chat_id=CONTROL_CHAT_ID,
-                message_thread_id=CONTROL_TOPIC_ID,
-                text=message_text,
-                parse_mode="html"
-            )
-        except Exception as exc:
-            print(f"❌ Failed to send message: {exc}", flush=True)
-        finally:
-            await switchbot.session.close()
-    else:
-        print("❌ No SWITCHBOT_TOKEN found, skipping hello to X-Man bot.", flush=True)
-
-
-async def send_control_message(message_text: str):
-    """Send a message to the configured control topic using the user account."""
-    await ensure_client_connected(user_client)
-    return await user_client.send_message(
-        CONTROL_CHAT_ID,
-        message_text,
-        reply_to=CONTROL_TOPIC_ID,
-        parse_mode="html",
-    )
-
-
 async def notify_mysql_error():
     """Report database failures even before the regular Telethon startup."""
     try:
-        await send_control_message("❌ MySQL 错误")
+        await notification_service.send_control_message("❌ MySQL 错误")
     except Exception as exc:
         print(f"❌ MySQL 错误通知发送失败：{exc}", flush=True)
 
@@ -311,6 +280,17 @@ if SESSION_STRING:
 else:
     exit("❌ 请在环境变量中设置 USER_SESSION_STRING 以使用 StringSession 登录。")
 
+
+notification_service = NotificationService(
+    user_client=user_client,
+    ensure_client_connected=ensure_client_connected,
+    switchbot_token=SWITCHBOT_TOKEN,
+    control_chat_id=CONTROL_CHAT_ID,
+    control_topic_id=CONTROL_TOPIC_ID,
+    switchbot_username=SWITCHBOT_USERNAME,
+    key_user_phone=KEY_USER_PHONE,
+    key_user_id=KEY_USER_ID,
+)
 
 bot_client = Bot(
     token=BOT_TOKEN,
@@ -592,36 +572,6 @@ async def aiogram_handle_captcha_callback(callback_query: types.CallbackQuery):
     await HumanBotOperator.handle_captcha_callback(callback_query)
     return
    
-async def say_hello():
-     # 构造一个要导入的联系人
-    contact = InputPhoneContact(
-        client_id=0, 
-        phone=KEY_USER_PHONE, 
-        first_name="KeyMan", 
-        last_name=""
-    )
-    result = await user_client(ImportContactsRequest([contact]))
-    # print("导入结果:", result)
-    target = await user_client.get_entity(KEY_USER_ID)     # 7550420493
-
-    me = await user_client.get_me()
-    send_message_text = f"✅ [TGONE] <code>{me.id}</code> - {me.first_name} {me.last_name or ''} {me.phone or ''}。我在执行TGONE任务！"
-
-    await user_client.send_message(target, send_message_text, parse_mode='html') 
-
-    
-
-    await send_control_message(send_message_text)
-
-    try:
-        switch_ret=await user_client.send_message(SWITCHBOT_USERNAME, f"/start",parse_mode='html')
-        print(f"✅ 已向 @{SWITCHBOT_USERNAME} 发送启动消息。", flush=True)
-    except Exception as e:
-        print(f"⚠️ 向 @{SWITCHBOT_USERNAME} 发送消息失败（可能未关联或未启动）：{e}", flush=True)
-        pass
-
-
-
 async def initialize_userbot():
     global TARGET_GROUP_ID_FROM_BOT, media_utils
     try:
@@ -641,12 +591,12 @@ async def initialize_userbot():
         bot_client, user_client, lz_var_start_time, config,
         target_group_id=TARGET_GROUP_ID,
         target_group_id_from_bot=TARGET_GROUP_ID_FROM_BOT,
-        control_notifier=send_control_message,
+        control_notifier=notification_service.send_switchbot_message,
     )
     media_utils.start_media_forward_worker()
    
     asyncio.create_task(hourly_time_check_task())
-    await say_hello()
+    await notification_service.say_hello()
 
     await media_utils.set_bot_info()
     print("\n", flush=True)
@@ -728,7 +678,7 @@ async def main():
     except TelegramUnauthorizedError:
         send_message_text = f"‼️ BOT_NAME={BOT_NAME} : Bot token 錯誤或已失效"
         print(send_message_text, flush=True)
-        await send_switchbot_message(send_message_text)
+        await notification_service.send_switchbot_message(send_message_text)
         await asyncio.sleep(3000)
         exit(1)
         
@@ -736,7 +686,7 @@ async def main():
     except Exception as e:
         send_message_text = f"‼️ [line:707]BOT_NAME={BOT_NAME} : {e} "
         print(f"{send_message_text}", flush=True)
-        await send_switchbot_message(send_message_text)
+        await notification_service.send_switchbot_message(send_message_text)
         await asyncio.sleep(3000)
         exit(1)
         
@@ -755,7 +705,7 @@ async def main():
 
 
         control_text += f"✅ 啟動 Webhook 模式\n"
-        await send_switchbot_message(control_text)
+        await notification_service.send_switchbot_message(control_text)
 
         app = web.Application()
         app.router.add_get("/", media_utils.health)  # ✅ 健康检查路由
@@ -777,7 +727,7 @@ async def main():
 
         control_text += f"✅ 啟動 Polling 模式\n"
         t = asyncio.create_task(run_telethon())
-        await send_switchbot_message(control_text)
+        await notification_service.send_switchbot_message(control_text)
        
         await run_aiogram_polling()
         t.cancel()

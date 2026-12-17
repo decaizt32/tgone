@@ -6,6 +6,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock
 
+from notification_service import NotificationService
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -21,11 +23,12 @@ class MirrorControlAlertTests(unittest.IsolatedAsyncioTestCase):
     async def test_control_helper_connects_and_sends_to_topic(self):
         client = SimpleNamespace(send_message=AsyncMock(return_value="sent"))
         connect = AsyncMock()
-        send = load_function(ROOT / "main.py", "send_control_message", {
-            "user_client": client, "ensure_client_connected": connect,
-            "CONTROL_CHAT_ID": -1001, "CONTROL_TOPIC_ID": 42,
-        })
-        self.assertEqual(await send("hello"), "sent")
+        notifier = NotificationService(
+            user_client=client, ensure_client_connected=connect,
+            switchbot_token="", control_chat_id=-1001, control_topic_id=42,
+            switchbot_username="switch_bot", key_user_phone="123", key_user_id=7,
+        )
+        self.assertEqual(await notifier.send_control_message("hello"), "sent")
         connect.assert_awaited_once_with(client)
         client.send_message.assert_awaited_once_with(-1001, "hello", reply_to=42, parse_mode="html")
 

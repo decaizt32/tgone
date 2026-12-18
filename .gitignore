@@ -34,3 +34,5 @@ __pycache__/tgone_mysql.cpython-313.pyc
 x_main2.py
 last_run_time_8792438684.txt
 __pycache__/tgone_config.cpython-313.pyc
+
+cache/media_queue_*.sqlite3*

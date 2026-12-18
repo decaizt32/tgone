@@ -593,12 +593,12 @@ async def initialize_userbot():
         target_group_id_from_bot=TARGET_GROUP_ID_FROM_BOT,
         control_notifier=notification_service.send_switchbot_message,
     )
-    media_utils.start_media_forward_worker()
    
     asyncio.create_task(hourly_time_check_task())
     await notification_service.say_hello()
 
     await media_utils.set_bot_info()
+    media_utils.start_media_forward_worker()
     print("\n", flush=True)
     print(f'🆔 你的用户名: {media_utils.man_username} / {media_utils.bot_username}', flush=True)
     print(f'🆔 你的ID (target_group_id_from_bot): {media_utils.man_id} / (target_group_id) {media_utils.bot_id}', flush=True)

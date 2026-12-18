@@ -38,6 +38,9 @@ for config_key, env_key in (
     ('mirror_bot', 'MIRROR_BOT'),
     ('mirror_queue_size', 'MIRROR_QUEUE_SIZE'),
     ('mirror_forward_interval', 'MIRROR_FORWARD_INTERVAL'),
+    ('media_queue_path', 'MEDIA_QUEUE_PATH'),
+    ('media_request_interval', 'MEDIA_REQUEST_INTERVAL'),
+    ('media_backup_interval', 'MEDIA_BACKUP_INTERVAL'),
 ):
     env_value = os.getenv(env_key)
     if config_key not in config and env_value is not None:

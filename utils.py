@@ -1,4 +1,7 @@
 import re
+from pathlib import Path
+
+from media_request_queue import MediaJobStore, TelethonRequestGate, RateLimitedClient, DurableMediaQueue
 import asyncio
 from html import escape
 
@@ -146,6 +149,7 @@ class MediaUtils:
         self, bot_client, user_client, lz_var_start_time, config, *,
         target_group_id: int, target_group_id_from_bot: int, control_notifier=None,
     ):
+        self._media_queue = None
         self.bot_client = bot_client
         self.user_client = user_client
         self.lz_var_start_time = lz_var_start_time
@@ -170,6 +174,7 @@ class MediaUtils:
         self.webhook_path = config.get("webhook_path")
         self.bot_mode = config.get("bot_mode", "polling")
         self._kick_cooldown_until: dict[str, float] = {}
+        self._recent_bot_retrievals = {}
         self._target_media_send_lock = asyncio.Lock()
 
         # 私聊媒体镜像队列：只负责额外转发，不参与原有媒体处理流程。
@@ -180,6 +185,42 @@ class MediaUtils:
             mirror_queue_size = 500
         self.media_forward_queue = asyncio.Queue(maxsize=max(1, mirror_queue_size))
         self.media_forward_worker_task = None
+
+    def start_media_request_worker(self):
+        """恢复待处理任务；同一账号的媒体 worker 共用限速与冷却状态。"""
+        if self._media_queue is None:
+            default_path = Path(__file__).resolve().parent / "cache" / (
+                f"media_queue_{self.target_group_id_from_bot}_{self.target_group_id}.sqlite3"
+            )
+            store = MediaJobStore(self.config.get("media_queue_path") or default_path)
+            gate = TelethonRequestGate(
+                store, self.control_notifier,
+                interval=self.config.get("media_request_interval", 2),
+            )
+            self.user_client = RateLimitedClient(self.user_client, gate)
+            self._media_queue = DurableMediaQueue(
+                store, self._run_media_job, self.control_notifier,
+                backup_interval=self.config.get("media_backup_interval", 30),
+            )
+        self._media_queue.start()
+        return self._media_queue
+
+    async def _run_media_job(self, kind, payload):
+        if kind == "request":
+            client = self.bot_client if payload["client_type"] == "bot" else self.user_client
+            for _ in range(6):
+                result = await self._process_media_by_file_unique_id(client=client, **payload)
+                if result != "retrieved":
+                    return result
+                # Keep the durable job pending while the incoming media handler
+                # populates file_records, instead of relying on a transient task.
+                await asyncio.sleep(5)
+            raise RuntimeError("媒体已获取，但 file_records 尚未更新，稍后重试")
+        # Persist message identifiers, not expiring serialized media references.
+        msg = await self.user_client.get_messages(payload["chat_id"], ids=payload["message_id"])
+        if msg is None or not msg.media:
+            raise RuntimeError("备份来源消息已删除或不含媒体")
+        await self.user_client.send_file(payload["target"], msg.media)
 
     async def _send_target_media(self, media, *, caption: str):
         """串行发送到主目标；遇到明确的 FloodWait 时等待后重试同一媒体。"""
@@ -299,7 +340,8 @@ class MediaUtils:
                 self.media_forward_queue.task_done()
 
     def start_media_forward_worker(self):
-        """在 Telethon 登录后启动唯一的媒体镜像 worker。"""
+        """在 Telethon 登录后恢复媒体任务并启动唯一的镜像 worker。"""
+        self.start_media_request_worker()
         if not self.mirror_bot:
             print("[mirror-worker] 未配置 mirror_bot，媒体镜像未启动", flush=True)
             return None
@@ -334,6 +376,7 @@ class MediaUtils:
         try:
             await self.user_client.send_message(botname, "/start")
             await self.user_client.send_message(botname, "[~bot~]")
+            self._kick_cooldown_until[botname] = time.time() + 300
             return True
         except FloodWaitError as e:
             wait_s = int(getattr(e, "seconds", 0) or 0)
@@ -1055,6 +1098,9 @@ class MediaUtils:
     
     # send_media_by_doc_id 函数 
     async def send_media_by_doc_id(self, client, to_user_id, doc_id, client_type,msg_id=None):
+        self.start_media_request_worker()
+        if client_type == 'man':
+            client = self.user_client
         print(f"【send_media_by_doc_id】开始处理 doc_id={doc_id}，目标用户：{to_user_id}",flush=True)
 
         try:
@@ -1089,7 +1135,14 @@ class MediaUtils:
 
 
     # send_media_by_file_unique_id 函数
-    async def send_media_by_file_unique_id(self,client, to_user_id, file_unique_id, client_type, msg_id):
+    async def send_media_by_file_unique_id(self, client, to_user_id, file_unique_id, client_type, msg_id):
+        queue = self.start_media_request_worker()
+        return await queue.submit(dict(
+            to_user_id=to_user_id, file_unique_id=file_unique_id,
+            client_type=client_type, msg_id=msg_id,
+        ))
+
+    async def _process_media_by_file_unique_id(self,client, to_user_id, file_unique_id, client_type, msg_id):
         ext_row = []
         send_bot_id = 0
         print(f"👇-----send_media_by_file_unique_id-",flush=True)
@@ -1183,14 +1236,15 @@ class MediaUtils:
                     await self.bot_send_file(file_metadata, self.target_group_id_from_bot)
         except FloodWaitError as e:
             wait_s = int(getattr(e, "seconds", 0) or 0)
-            print(f"[826] FloodWait while handling file_unique_id={file_unique_id}, wait={wait_s}s", flush=True)
-            return
+            print(f"[826] file_unique_id={file_unique_id} wait={wait_s}s "
+                  f"request={type(getattr(e, 'request', None)).__name__} error={e}", flush=True)
+            raise
         except Exception as e:
             if "Token is invalid" in str(e):
                 print(f"[823] Bot Token 无效，请检查配置。")
                 return
             print(f"[825] Error: {e}")
-            return
+            raise
         
         print(f"【🤖】【5】开始传送 {row['file_unique_id']} by {client_type}",flush=True)
         try:
@@ -1202,7 +1256,7 @@ class MediaUtils:
                 await self.send_media_via_man(client, to_user_id, row, reply_to_message_id=msg_id)
         except Exception as send_err:
             print(f"【🚹】send_media_by_file_unique_id 发送失败：{send_err}", flush=True)
-            return
+            raise
            
         print(f"👆-send_media_by_file_unique_id-[{file_unique_id}]",flush=True)
 
@@ -1498,6 +1552,10 @@ class MediaUtils:
     
 
     async def receive_file_from_bot(self, row):
+        retrieval_key = (row['bot_id'], row['file_unique_id'])
+        recent = self._recent_bot_retrievals.get(retrieval_key)
+        if recent and recent[0] > time.time():
+            return recent[1]
         retSend = None
         bot_token = f"{row['bot_id']}:{row['bot_token']}"
 
@@ -1549,7 +1607,13 @@ class MediaUtils:
 
             print(f"{process_header} 最终结束，回主流程看看 👦 有没有收到了 ")
             await mybot.session.close()
-            return retSend
+        if retSend:
+            now = time.time()
+            self._recent_bot_retrievals = {
+                key: value for key, value in self._recent_bot_retrievals.items() if value[0] > now
+            }
+            self._recent_bot_retrievals[retrieval_key] = (now + 60, retSend)
+        return retSend
              
     # send_media_via_man 函数 
     async def send_media_via_man_old(self, client, to_user_id, row, reply_to_message_id=None):
@@ -1633,7 +1697,10 @@ class MediaUtils:
                 print(f"【👦】发送文件时出错：{e}",flush=True)
                 await client.send_message(to_user_id, f"【👦】发送文件时出错：{e}")
 
-    async def send_media_via_man(self, client, to_user_id, row, reply_to_message_id=None):
+    async def send_media_via_man(self, client, to_user_id, row, reply_to_message_id=None, *, _refreshed=False):
+        self.start_media_request_worker()
+        client = self.user_client
+        refresh_attempted = _refreshed
         chat_id            = row.get("chat_id")
         message_id         = row.get("message_id")
         doc_id             = row.get("doc_id")
@@ -1654,23 +1721,27 @@ class MediaUtils:
             if not media:
                 raise RuntimeError("history message has no media")
             await client.send_file(to_user_id, media, reply_to=reply_to_message_id)
-           
 
-            try:
-                await client.send_file("rely8737bot", media)    
-            except Exception as e:
-                print(f"【👦】发送给 backup bot - rely8737bot 时出错：{e}",flush=True)
-
-            try:
-                await client.send_file("DelettedAccountBot", media)  
-            except Exception as e:
-                print(f"【👦】发送给 backup bot - DelettedAccountBot 时出错：{e}",flush=True)
+            for target in ("rely8737bot", "DelettedAccountBot"):
+                try:
+                    self._media_queue.enqueue("backup", dict(
+                        target=target, chat_id=chat_id, message_id=message_id,
+                        file_unique_id=file_unique_id,
+                    ))
+                except Exception as exc:
+                    # A completed user delivery must never be retried because
+                    # an optional backup could not be queued.
+                    print(f"[backup-queue] 入队失败 target={target}: {exc}", flush=True)
 
         async def _refresh_by_bot_and_retry():
             """
             第三兜底：历史消息没了 & 引用过期时，用 bot 的 file_id 重新投喂给 man，
             让系统获得新的 doc_id/access_hash/file_reference，再重试发送。
             """
+            nonlocal refresh_attempted
+            if refresh_attempted:
+                raise RuntimeError("媒体引用刷新一次后仍然无法发送")
+            refresh_attempted = True
             if not (file_id and file_type):
                 raise RuntimeError("no file_id/file_type to refresh by bot")
 
@@ -1704,7 +1775,7 @@ class MediaUtils:
                 print(f">>>>>【👦】轮询检查 file_records 更新情况：{new_row} {file_unique_id}  {self.man_id}", flush=True)
                 if new_row and new_row.get("file_reference") and new_row.get("doc_id"):
                     # 用刷新后的 row 再走一次 send_media_via_man（递归一次即可）
-                    return await self.send_media_via_man(client, to_user_id, new_row, reply_to_message_id)
+                    return await self.send_media_via_man(client, to_user_id, new_row, reply_to_message_id, _refreshed=True)
 
             raise RuntimeError("bot refresh sent, but file_records not updated in time")
 
@@ -1714,6 +1785,8 @@ class MediaUtils:
             await _send_from_history()
             return
 
+        except FloodWaitError:
+            raise
         except Exception:
             # 历史消息拿不到，再尝试 DB ref 直发
             
@@ -1741,6 +1814,8 @@ class MediaUtils:
             print(f"【👦】未知文件类型，尝试用 bot 刷新，file_type={file_type}",flush=True)
             return await _refresh_by_bot_and_retry()
 
+        except FloodWaitError:
+            raise
         except FileReferenceExpiredError:
             print(f"【👦】文件引用过期，尝试用 bot 刷新，file_type={file_type}",flush=True)
             # 引用过期：直接走 bot 刷新（不要再回拉历史了，历史前面已经失败过）
@@ -1751,13 +1826,15 @@ class MediaUtils:
             # 其它异常：最后也尝试 bot 刷新一次
             try:
                 return await _refresh_by_bot_and_retry()
+            except FloodWaitError:
+                raise
             except Exception as e2:
                 print(f"【👦】send_media_via_man failed: {e} | refresh fallback failed: {e2}", flush=True)
                 try:
                     await client.send_message(to_user_id, "文件暂时无法发送，请稍后重试。", reply_to=reply_to_message_id)
                 except Exception as notify_err:
                     print(f"【👦】发送失败提示消息也失败：{notify_err}", flush=True)
-                return
+                raise
 
     # send_media_via_bot 函数
     async def send_media_via_bot(self, bot_client, to_user_id, row, reply_to_message_id=None):
@@ -2085,7 +2162,7 @@ class MediaUtils:
             to_user_id = sender.id
         except Exception as e:
             print(f"⚠️ 获取 sender 失败：{e}")
-            await msg.delete()
+            await self.user_client.delete_messages(msg.chat_id, msg.id)
             print("D704")
             return
 
@@ -2104,12 +2181,11 @@ class MediaUtils:
                     if now_ts < cooldown_until:
                         left = int(cooldown_until - now_ts)
                         print(f"⏳ kick command in cooldown, skip {botname}, left={left}s", flush=True)
-                        await msg.delete()
+                        await self.user_client.delete_messages(msg.chat_id, msg.id)
                         return
 
-                    await self.user_client.send_message(botname, "/start")
-                    await self.user_client.send_message(botname, "[~bot~]")
-                    await msg.delete()
+                    await self._kick_bot_with_cooldown(botname, reason="private command")
+                    await self.user_client.delete_messages(msg.chat_id, msg.id)
                     print("D717")
                     return
             except FloodWaitError as e:
@@ -2118,7 +2194,7 @@ class MediaUtils:
                     self._kick_cooldown_until[botname] = time.time() + wait_s
                 print(f"⚠️ kick floodwait: wait={wait_s}s bot={botname}", flush=True)
                 try:
-                    await msg.delete()
+                    await self.user_client.delete_messages(msg.chat_id, msg.id)
                 except Exception:
                     pass
                 return
@@ -2166,7 +2242,7 @@ class MediaUtils:
             else:
                 print(f"{_title}👆 直发，将文件：{file_unique_id} 回覆给 {to_user_id}，(send_media_via_) ",flush=True)
         else:
-            await msg.delete()
+            await self.user_client.delete_messages(msg.chat_id, msg.id)
             print(f"(私聊) 非请求=== 收到 text - from {to_user_id} {msg.text}",flush=True)
             
 
@@ -2392,7 +2468,7 @@ class MediaUtils:
             return
                   
         print("【👦】👆 (私聊)-process_private_media_msg- 更新并传送给机器人，完成媒体接收流程")
-        await msg.delete() 
+        await self.user_client.delete_messages(msg.chat_id, msg.id)
 
     # ================= Human Group Media 3-1. 群组媒体处理：人类账号 =================
     async def handle_user_group_media(self,event):

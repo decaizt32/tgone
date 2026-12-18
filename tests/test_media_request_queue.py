@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
 from telethon.errors import FloodWaitError
+from telethon.tl.types import InputPeerUser
 
 from media_request_queue import (
     DurableMediaQueue, MediaJobStore, RateLimitedClient, TelethonRequestGate,
@@ -68,6 +69,42 @@ class MediaQueueTests(unittest.IsolatedAsyncioTestCase):
         await client.get_input_entity('bot')
         self.assertEqual(gate.call.await_args_list[0].args, (raw.send_file, 7, 'media'))
         self.assertEqual(gate.call.await_args_list[1].args, (raw.get_input_entity, 'bot'))
+
+    async def test_text_flood_log_reports_resolved_recipient_and_purpose(self):
+        clock = [1000.0]
+        async def sleep(delay):
+            clock[0] += delay
+        raw = SimpleNamespace(
+            get_input_entity=AsyncMock(return_value=InputPeerUser(12345, 999999)),
+            send_message=AsyncMock(side_effect=[FloodWaitError(request=None, capture=219), 'sent']),
+        )
+        notify = AsyncMock()
+        gate = TelethonRequestGate(self.store, notify)
+        self.assertEqual(gate.interval, 5)
+        client = RateLimitedClient(raw, gate)
+        with patch('media_request_queue.time.time', side_effect=lambda: clock[0]), \
+             patch('media_request_queue.asyncio.sleep', side_effect=sleep), \
+             patch('builtins.print') as log:
+            result = await client.send_message('source_bot', '/start', _media_purpose='bot_start')
+        self.assertEqual(result, 'sent')
+        output = log.call_args.args[0]
+        self.assertIn('target=12345 purpose=bot_start', output)
+        self.assertNotIn('999999', output)
+        self.assertNotIn('/start', output)
+        self.assertIn('实际目标：12345', notify.await_args.args[0])
+        self.assertIn('用途：bot_start', notify.await_args.args[0])
+        raw.send_message.assert_awaited_with(InputPeerUser(12345, 999999), '/start')
+        raw.get_input_entity.assert_awaited_once_with('source_bot')
+
+    async def test_resolution_failure_keeps_requested_target_and_message_purpose(self):
+        gate = SimpleNamespace(call=AsyncMock(side_effect=RuntimeError('stop')))
+        raw = SimpleNamespace(get_input_entity=AsyncMock(), send_message=AsyncMock())
+        with self.assertRaises(RuntimeError):
+            await RateLimitedClient(raw, gate).send_message('source_bot', '/start',
+                                                           _media_purpose='bot_start')
+        self.assertEqual(gate.call.call_args.kwargs,
+                         {'_media_target': 'source_bot', '_media_purpose': 'resolve:bot_start'})
+        raw.send_message.assert_not_awaited()
 
     async def test_concurrent_duplicate_requests_share_one_delivery(self):
         entered, resume = asyncio.Event(), asyncio.Event()

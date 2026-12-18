@@ -195,7 +195,7 @@ class MediaUtils:
             store = MediaJobStore(self.config.get("media_queue_path") or default_path)
             gate = TelethonRequestGate(
                 store, self.control_notifier,
-                interval=self.config.get("media_request_interval", 2),
+                interval=self.config.get("media_request_interval", 5),
             )
             self.user_client = RateLimitedClient(self.user_client, gate)
             self._media_queue = DurableMediaQueue(
@@ -374,8 +374,8 @@ class MediaUtils:
             return False
 
         try:
-            await self.user_client.send_message(botname, "/start")
-            await self.user_client.send_message(botname, "[~bot~]")
+            await self.user_client.send_message(botname, "/start", _media_purpose="bot_start")
+            await self.user_client.send_message(botname, "[~bot~]", _media_purpose="bot_handshake")
             self._kick_cooldown_until[botname] = time.time() + 300
             return True
         except FloodWaitError as e:
@@ -1118,10 +1118,10 @@ class MediaUtils:
                 try:
                     # 尝试将 user_id 解析成可用的 InputPeer 实体
                     to_user_entity = await client.get_input_entity(to_user_id)
-                    await client.send_message(to_user_entity, f"未找到 doc_id={doc_id} 对应的文件记录。(176)")
+                    await client.send_message(to_user_entity, f"未找到 doc_id={doc_id} 对应的文件记录。(176)", _media_purpose="doc_missing")
                 except Exception as e:
                     print(f"获取用户实体失败: {e}")
-                    await client.send_message('me', f"无法获取用户实体: {to_user_id}")
+                    await client.send_message('me', f"无法获取用户实体: {to_user_id}", _media_purpose="peer_lookup_failed")
             else:
                 await client.send_message(to_user_id, f"未找到 doc_id={doc_id} 对应的文件记录。(500)")
             return
@@ -1190,7 +1190,7 @@ class MediaUtils:
                         if isinstance(client, Bot):
                             await client.send_message(to_user_id, text, reply_to_message_id=msg_id)
                         else:
-                            await client.send_message(to_user_id, text, reply_to=msg_id)
+                            await client.send_message(to_user_id, text, reply_to=msg_id, _media_purpose="source_fetch_failed")
                         
                         await self.insert_media_auto_send(chat_id="-1002107818319",message_thread_id=3234,text=file_unique_id,type_= "lack",bot="ly120bot")
 
@@ -1212,7 +1212,7 @@ class MediaUtils:
                     if isinstance(client, Bot):
                         await client.send_message(to_user_id, text, reply_to_message_id=msg_id)
                     else:
-                        await client.send_message(to_user_id, text, reply_to=msg_id)
+                        await client.send_message(to_user_id, text, reply_to=msg_id, _media_purpose="file_missing")
 
                     # await self.insert_media_auto_send(chat_id="-1002107818319",message_thread_id=3234,text=file_unique_id,type_= "lack",bot="ly120bot")
 
@@ -1831,7 +1831,7 @@ class MediaUtils:
             except Exception as e2:
                 print(f"【👦】send_media_via_man failed: {e} | refresh fallback failed: {e2}", flush=True)
                 try:
-                    await client.send_message(to_user_id, "文件暂时无法发送，请稍后重试。", reply_to=reply_to_message_id)
+                    await client.send_message(to_user_id, "文件暂时无法发送，请稍后重试。", reply_to=reply_to_message_id, _media_purpose="media_send_failed")
                 except Exception as notify_err:
                     print(f"【👦】发送失败提示消息也失败：{notify_err}", flush=True)
                 raise

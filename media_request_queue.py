@@ -15,8 +15,21 @@ import time
 
 from app_timezone import APP_TIMEZONE
 from telethon.errors import FloodWaitError
+from telethon.utils import get_peer_id
 
 CURRENT_MEDIA_JOB = ContextVar('current_media_job', default='background')
+
+
+def describe_target(target):
+    if target is None:
+        return 'unknown'
+    if isinstance(target, (int, str)):
+        return str(target)
+    try:
+        return str(get_peer_id(target))
+    except (TypeError, ValueError, AttributeError):
+        # Never dump entity objects: their repr can contain access hashes.
+        return type(target).__name__
 
 
 class MediaJobStore:
@@ -77,7 +90,7 @@ class MediaJobStore:
 
 
 class TelethonRequestGate:
-    def __init__(self, store, notifier=None, interval=2.0):
+    def __init__(self, store, notifier=None, interval=5.0):
         self.store = store
         self.notifier = notifier
         self.interval = max(0.1, float(interval))
@@ -85,7 +98,7 @@ class TelethonRequestGate:
         self.cooldown_until = store.get_setting('cooldown_until')
         self.next_request = 0.0
 
-    async def call(self, method, *args, **kwargs):
+    async def call(self, method, *args, _media_target=None, _media_purpose=None, **kwargs):
         # Only one RPC is in flight. Holding this lock during a cooldown makes
         # every media worker observe the same deadline; the event loop stays free.
         async with self.lock:
@@ -104,14 +117,19 @@ class TelethonRequestGate:
                     self.store.set_setting('cooldown_until', self.cooldown_until)
                     request = type(getattr(exc, 'request', None)).__name__
                     stage = getattr(method, '__name__', type(method).__name__)
+                    target = describe_target(_media_target if _media_target is not None
+                                             else args[0] if args else kwargs.get('entity'))
+                    purpose = _media_purpose or stage
                     resume = datetime.fromtimestamp(self.cooldown_until, APP_TIMEZONE).isoformat()
                     print(f'[media-rate] stage={stage} request={request} wait={seconds}s '
+                          f'target={target} purpose={purpose} '
                           f'resume={resume} job={CURRENT_MEDIA_JOB.get()} error={exc}', flush=True)
                     if not already_cooling and self.notifier:
                         try:
                             await self.notifier(
                                 '⏳ Telegram 媒体请求限流\n'
                                 f'阶段：{escape(stage)} / {escape(request)}\n'
+                                f'实际目标：{escape(target)}\n用途：{escape(purpose)}\n'
                                 f'等待：{seconds} 秒\n恢复时间：{resume}\n'
                                 f'任务：{escape(CURRENT_MEDIA_JOB.get())}\n'
                                 f'待处理：{self.store.pending_count()}\n'
@@ -140,11 +158,14 @@ class RateLimitedClient:
             return method
 
         async def request(*args, **kwargs):
+            purpose = kwargs.pop('_media_purpose', name)
             if name == 'get_input_entity' and args and isinstance(args[0], str):
                 key = args[0]
                 if key in self.entities:
                     return self.entities[key]
-                result = await self.gate.call(method, *args, **kwargs)
+                result = await self.gate.call(
+                    method, *args, _media_target=key, _media_purpose=purpose, **kwargs,
+                )
                 if len(self.entities) >= 512:
                     self.entities.pop(next(iter(self.entities)))
                 self.entities[key] = result
@@ -152,9 +173,9 @@ class RateLimitedClient:
             if name in {'send_file', 'send_message'} and args and isinstance(args[0], str):
                 # Cache username resolution as an InputPeer instead of resolving
                 # the same bot username on every send.
-                peer = await self.get_input_entity(args[0])
+                peer = await self.get_input_entity(args[0], _media_purpose=f'resolve:{purpose}')
                 args = (peer, *args[1:])
-            return await self.gate.call(method, *args, **kwargs)
+            return await self.gate.call(method, *args, _media_purpose=purpose, **kwargs)
         return request
 
     async def __call__(self, request):

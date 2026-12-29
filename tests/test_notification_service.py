@@ -38,6 +38,24 @@ class NotificationServiceTests(unittest.IsolatedAsyncioTestCase):
             await self.make_service(token="").send_switchbot_message("hello")
         factory.assert_not_called()
 
+    async def test_switchbot_accepts_independent_destination_overrides(self):
+        for overrides, expected_chat_id, expected_thread_id in (
+            ({"chat_id": -1002}, -1002, 42),
+            ({"message_thread_id": 99}, -1001, 99),
+            ({"chat_id": -1002, "message_thread_id": 99}, -1002, 99),
+        ):
+            with self.subTest(overrides=overrides):
+                bot = SimpleNamespace(
+                    send_message=AsyncMock(),
+                    session=SimpleNamespace(close=AsyncMock()),
+                )
+                with patch("notification_service.Bot", return_value=bot):
+                    await self.make_service().send_switchbot_message("hello", **overrides)
+                bot.send_message.assert_awaited_once_with(
+                    chat_id=expected_chat_id, message_thread_id=expected_thread_id,
+                    text="hello", parse_mode="html",
+                )
+
     async def test_greeting_imports_contact_and_notifies_all_targets(self):
         service = self.make_service()
         await service.say_hello()

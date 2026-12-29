@@ -57,6 +57,7 @@ env_path = Path(__file__).resolve().parent / ".env"
 load_dotenv(dotenv_path=env_path)
 
 from shared_config import SharedConfig  # noqa: E402
+from notification_service import NotificationService  # noqa: E402
 from tgone_mysql import MySQLPool  # noqa: E402
 
 
@@ -67,6 +68,78 @@ class UserAccountManager:
     TGSOURCE_CHAT_ID = 777000
     ACCOUNT_TOPIC_CHAT_ID = -1004237132658
     ACCOUNT_TOPIC_INVITE_HASH = "WpOjlBIAcIcyZGVh"
+
+    def __init__(
+        self,
+        notification_service: NotificationService | None = None,
+    ) -> None:
+        self.notification_service = notification_service
+
+    @staticmethod
+    def _create_notification_service() -> NotificationService:
+        # 延迟读取配置，避免只使用帐号管理辅助方法时就初始化远端配置。
+        from tgone_config import (
+            CONTROL_CHAT_ID,
+            CONTROL_TOPIC_ID,
+            KEY_USER_ID,
+            KEY_USER_PHONE,
+            SWITCHBOT_TOKEN,
+            SWITCHBOT_USERNAME,
+        )
+
+        # 异常状态通知只使用独立的 SwitchBot，因此不需要 Telethon client。
+        # 其余配置与 main.py 的 NotificationService 一致。
+        return NotificationService(
+            user_client=None,
+            ensure_client_connected=None,
+            switchbot_token=SWITCHBOT_TOKEN,
+            control_chat_id=CONTROL_CHAT_ID,
+            control_topic_id=CONTROL_TOPIC_ID,
+            switchbot_username=SWITCHBOT_USERNAME,
+            key_user_phone=KEY_USER_PHONE,
+            key_user_id=KEY_USER_ID,
+        )
+
+    async def _notify_abnormal_work_status(
+        self,
+        work_status: str,
+        bot_info: dict[str, Any],
+    ) -> None:
+        """Notify the control topic when a checked account is banned or frozen."""
+        if work_status not in {"ban", "frozen"}:
+            return
+
+        status_label = "封禁" if work_status == "ban" else "冻结"
+        identity = (
+            bot_info.get("phone")
+            or bot_info.get("bot_title")
+            or bot_info.get("bot_name")
+            or bot_info.get("bot_id")
+            or "未知帐号"
+        )
+        check_status = bot_info.get("check_status") or ""
+        message = (
+            "🚨 <b>Userbot 帐号状态异常</b>\n"
+            f"状态：<b>{status_label} ({escape(work_status)})</b>\n"
+            f"帐号：<code>{escape(str(identity))}</code>"
+        )
+        if check_status:
+            message += f"\n原因：{escape(str(check_status))}"
+
+        try:
+            if self.notification_service is None:
+                self.notification_service = self._create_notification_service()
+            if bot_info.get("topic_id"):
+                await self.notification_service.send_switchbot_message(
+                    message,
+                    chat_id=self.notification_service.control_chat_id,
+                    message_thread_id=bot_info.get("topic_id")
+                )
+            else:
+                await self.notification_service.send_switchbot_message(message)
+        except Exception as exc:
+            # 告警失败不应中断帐号状态落库。
+            print(f"❌ Userbot {work_status} 状态通知发送失败：{exc}", flush=True)
 
     async def create_account_topic(
         self,
@@ -1038,6 +1111,7 @@ class UserAccountManager:
                     new_bot_info["check_status"] = warning
                     if peer_type == "user":
                         new_bot_info["work_status"] = 'frozen'
+                        work_status = "frozen"
 
 
                 # 1. 列出当前帐号所有 active sessions
@@ -1262,6 +1336,8 @@ class UserAccountManager:
                     await user_client.disconnect()
 
         new_bot_info['check_timestamp'] = int(time.time())
+
+        await self._notify_abnormal_work_status(work_status, new_bot_info)
 
 
 

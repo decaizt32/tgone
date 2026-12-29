@@ -27,7 +27,12 @@ class NotificationService:
         self.key_user_phone = key_user_phone
         self.key_user_id = key_user_id
 
-    async def send_switchbot_message(self, message_text: str):
+    async def send_switchbot_message(
+        self,
+        message_text: str,
+        chat_id: int | str | None = None,
+        message_thread_id: int | None = None,
+    ):
         if self.switchbot_token:
             switchbot = Bot(
                 token=self.switchbot_token,
@@ -35,8 +40,8 @@ class NotificationService:
             )
             try:
                 await switchbot.send_message(
-                    chat_id=self.control_chat_id,
-                    message_thread_id=self.control_topic_id,
+                    chat_id=self.control_chat_id if chat_id is None else chat_id,
+                    message_thread_id=self.control_topic_id if message_thread_id is None else message_thread_id,
                     text=message_text,
                     parse_mode="html"
                 )

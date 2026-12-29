@@ -12,6 +12,7 @@ from telethon.sessions import StringSession
 from telethon import events
 from account_request_gate import AccountTelegramClient as TelegramClient
 from datetime import datetime
+from html import escape
 from app_timezone import APP_TIMEZONE
 # Aiogram 相关
 from aiogram import F, Bot, Dispatcher, types
@@ -182,6 +183,40 @@ async def database_keepalive_task():
         await asyncio.sleep(DATABASE_KEEPALIVE_INTERVAL_SECONDS)
 
 
+async def _inspect_userbot_devices():
+    target = await user_client.get_entity(KEY_USER_ID)
+    auths = await user_client(GetAuthorizationsRequest())
+    removed = failed = 0
+    device_lines = []
+    for session in auths.authorizations:
+        detail = (f"id={session.hash}  device={session.device_model}  platform={session.platform}  "
+                  f"ip={session.ip}  date={session.date_created.astimezone(APP_TIMEZONE)}")
+        if session.hash == 0 or session.device_model in WHITELIST:
+            status = "保留"
+        else:
+            try:
+                await user_client.send_message(target, f"[TGONE] ❌ 新登入的可疑ID  {escape(detail)}", parse_mode="html")
+                if not await user_client(ResetAuthorizationRequest(hash=session.hash)):
+                    raise RuntimeError("Telegram 未确认终止会话")
+                removed += 1
+                status = "已终止"
+            except Exception as exc:
+                failed += 1
+                status = "处理失败"
+                print(f"⚠️ {session.hash}：{exc}", flush=True)
+        print(f"[TIME-JOB] {status} {detail}", flush=True)
+        if len(device_lines) < 10:
+            model = (session.device_model or "未知设备")[:50]
+            device_lines.append(f"• {escape(model)}（{status}）")
+
+    total = len(auths.authorizations)
+    if total > len(device_lines):
+        device_lines.append(f"…另有 {total - len(device_lines)} 个会话")
+    icon = "⚠️" if failed else "✅"
+    summary = f"{icon} userbot 登录设备：共 {total} 个会话，已终止 {removed} 个，处理失败 {failed} 个"
+    return "\n".join([summary, *device_lines])
+
+
 async def run_time_print_job_if_due():
     now = datetime.now(APP_TIMEZONE)
     last_run_at = None
@@ -213,33 +248,37 @@ async def run_time_print_job_if_due():
 
     print(f"[TIME-JOB] current time: {now.strftime('%Y-%m-%d %H:%M:%S')}", flush=True)
 
-    
-# 1. 列出当前帐号所有 active sessions
-    target = await user_client.get_entity(KEY_USER_ID)     # 7550420493
+    devices, bot_info = await asyncio.gather(
+        _inspect_userbot_devices(), bot_client.get_me(), return_exceptions=True,
+    )
+    for result in (devices, bot_info):
+        if isinstance(result, asyncio.CancelledError):
+            raise result
 
-    auths = await user_client(GetAuthorizationsRequest())
-    print(f"☑️ 检查当前活跃 sessions：")
-    for a in auths.authorizations:
-        if a.hash == 0:
-            
-            print(f"=>✅ 保留 id={a.hash}  device={a.device_model}  platform={a.platform}  ip={a.ip}  date={a.date_created.astimezone(APP_TIMEZONE)}")
-            continue  # 跳过主会话
-        elif a.device_model not in WHITELIST:
-            try:
-                await user_client.send_message(target, f"[TGONE] ❌ 新登入的可疑ID  id={a.hash}  device_model={a.device_model}  platform={a.platform}  ip={a.ip}  date={a.date_created.astimezone(APP_TIMEZONE)}",parse_mode='html') 
-                await user_client(ResetAuthorizationRequest(hash=a.hash))
-                print(f"=>❌ 已删除 id={a.hash}  device_model={a.device_model}  platform={a.platform}  ip={a.ip}  date={a.date_created.astimezone(APP_TIMEZONE)}")
-            except Exception as e:
-                print(f"=>⚠️ 删除 {a.hash} 失败: {e}", flush=True)
-        else:
-            print(f"=>✅ 保留 id={a.hash}  device_model={a.device_model}  platform={a.platform}  ip={a.ip}  date={a.date_created.astimezone(APP_TIMEZONE)}")
+    if isinstance(devices, Exception):
+        print(f"⚠️ 登录设备检查失败：{devices}", flush=True)
+        device_status = f"❌ userbot 登录设备检查失败（{type(devices).__name__}）"
+    else:
+        device_status = devices
+        try:
+            with open(LAST_TIME_FILE, "w", encoding="utf-8") as f:
+                f.write(now.isoformat())
+        except OSError as exc:
+            print(f"⚠️ 写入时间文件失败: {exc}", flush=True)
 
+    if isinstance(bot_info, TelegramUnauthorizedError):
+        token_status = "❌ 本机 Bot token 错误或已失效"
+    elif isinstance(bot_info, Exception):
+        token_status = f"⚠️ 本机 Bot token 验证未完成（{type(bot_info).__name__}）"
+    else:
+        identity = f"@{escape(bot_info.username)}" if bot_info.username else f"ID {bot_info.id}"
+        token_status = f"✅ 本机 Bot token 正常：{identity}"
 
-    try:
-        with open(LAST_TIME_FILE, "w", encoding="utf-8") as f:
-            f.write(now.isoformat())
-    except Exception as e:
-        print(f"⚠️ 写入时间文件失败: {e}", flush=True)
+    send_message_text = (
+        f"[TGONE] {escape(BOT_NAME)} 定期检查（{now:%Y-%m-%d %H:%M %z}）\n"
+        f"{device_status}\n{token_status}"
+    )
+    await notification_service.send_switchbot_message(send_message_text)
 
 
 async def hourly_time_check_task():
@@ -497,7 +536,6 @@ async def sync_bot():
 
 
 # ——监听 777000 的新消息并即时复制——
-from html import escape
 import re
 @user_client.on(events.NewMessage(chats=TGSOURCE_CHAT_ID, incoming=True))
 async def handler(event: events.NewMessage.Event):

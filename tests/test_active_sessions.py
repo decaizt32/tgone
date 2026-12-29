@@ -1,6 +1,10 @@
 import ast
+import asyncio
 from datetime import datetime, timedelta, timezone
+from html import escape
+import os
 from pathlib import Path
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
@@ -103,6 +107,77 @@ class ActiveSessionsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(client.reset_hashes, [4])
         self.assertEqual(result, "❌ (黑名单)blocked\n")
         client.send_message.assert_awaited_once()
+
+
+class ScheduledLoginCheckTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        source = Path(__file__).resolve().parents[1] / "main.py"
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        nodes = [node for node in tree.body if isinstance(node, ast.AsyncFunctionDef)
+                 and node.name in {"run_time_print_job_if_due", "_inspect_userbot_devices"}]
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.last_run = Path(directory.name) / "last_run.txt"
+        self.client = AsyncMock(return_value=Authorizations([]))
+        self.client.is_connected = Mock(return_value=True)
+        self.get_me = AsyncMock(return_value=SimpleNamespace(username="local_bot"))
+        self.report = AsyncMock()
+        namespace = dict(
+            os=os, datetime=datetime, asyncio=asyncio, APP_TIMEZONE=timezone.utc,
+            LAST_TIME_FILE=self.last_run, MIN_EXEC_INTERVAL_SECONDS=12 * 3600,
+            KEY_USER_ID=123, WHITELIST={"trusted"}, BOT_NAME="local_bot", escape=escape,
+            GetAuthorizationsRequest=GetAuthorizationsRequest, ResetAuthorizationRequest=ResetAuthorizationRequest,
+            TelegramUnauthorizedError=PermissionError, user_client=self.client,
+            bot_client=SimpleNamespace(get_me=self.get_me),
+            notification_service=SimpleNamespace(send_switchbot_message=self.report),
+        )
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), "exec"), namespace)
+        self.run_check = namespace["run_time_print_job_if_due"]
+
+    async def test_reports_device_actions_and_token_once_per_due_run(self):
+        self.client.side_effect = [
+            Authorizations([authorization(0, "current", 0), authorization(1, "trusted", 0),
+                            authorization(2, "<other>", 0), authorization(3, "other2", 0)]),
+            True, False,
+        ]
+        await self.run_check()
+        await self.run_check()
+
+        self.get_me.assert_awaited_once_with()
+        self.report.assert_awaited_once()
+        message = self.report.await_args.args[0]
+        self.assertIn("共 4 个会话，已终止 1 个，处理失败 1 个", message)
+        self.assertIn("&lt;other&gt;（已终止）", message)
+        self.assertIn("other2（处理失败）", message)
+        self.assertIn("本机 Bot token 正常：@local_bot", message)
+        self.assertEqual([call.args[0].hash for call in self.client.await_args_list[1:]], [2, 3])
+
+    async def test_invalid_token_still_reports_completed_device_check(self):
+        self.get_me.side_effect = PermissionError("private error detail")
+        await self.run_check()
+        self.report.assert_awaited_once()
+        message = self.report.await_args.args[0]
+        self.assertIn("共 0 个会话", message)
+        self.assertIn("token 错误或已失效", message)
+        self.assertNotIn("private error detail", message)
+        self.assertTrue(self.last_run.is_file())
+
+    async def test_failed_device_query_and_bot_network_error_are_both_reported(self):
+        self.client.side_effect = RuntimeError("device query failed")
+        self.get_me.side_effect = TimeoutError()
+        await self.run_check()
+        self.report.assert_awaited_once()
+        message = self.report.await_args.args[0]
+        self.assertIn("登录设备检查失败", message)
+        self.assertIn("token 验证未完成（TimeoutError）", message)
+        self.assertFalse(self.last_run.exists())
+
+    async def test_disconnected_userbot_skips_the_scheduled_check(self):
+        self.client.is_connected.return_value = False
+        await self.run_check()
+        self.get_me.assert_not_awaited()
+        self.report.assert_not_awaited()
+        self.assertFalse(self.last_run.exists())
 
 
 if __name__ == "__main__":

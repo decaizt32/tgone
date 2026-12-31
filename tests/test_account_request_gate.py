@@ -101,9 +101,11 @@ class AccountGateTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_other_process_lock_blocks_rpc_and_cancellation_releases_local_lock(self):
         gate = self.client()._account_gate()
-        script = '''import fcntl, sys
-with open(sys.argv[1], 'a') as handle:
-    fcntl.flock(handle, fcntl.LOCK_EX)
+        script = '''import sys
+from account_request_gate import _try_lock_account
+with open(sys.argv[1], 'a+b') as handle:
+    if not _try_lock_account(handle):
+        sys.exit('could not acquire account lock')
     print('locked', flush=True)
     sys.stdin.read()
 '''
@@ -112,7 +114,7 @@ with open(sys.argv[1], 'a') as handle:
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
         task = None
         try:
-            self.assertEqual(await asyncio.wait_for(process.stdout.readline(), 2), b'locked\n')
+            self.assertEqual((await asyncio.wait_for(process.stdout.readline(), 10)).rstrip(), b'locked')
             rpc = AsyncMock(return_value=True)
             task = asyncio.create_task(gate.call(rpc))
             await asyncio.sleep(0.05)

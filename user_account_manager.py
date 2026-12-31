@@ -127,6 +127,7 @@ class UserAccountManager:
             message += f"\n原因：{escape(str(check_status))}"
 
         try:
+            print(f"准备发送异常状态通知: {message} | topic_id={bot_info.get('topic_id')}", flush=True)
             if self.notification_service is None:
                 self.notification_service = self._create_notification_service()
             if bot_info.get("topic_id"):
@@ -450,7 +451,7 @@ class UserAccountManager:
                 AND bot_token IS NOT NULL
                 AND work_status IN ('used', 'free')
                 AND check_timestamp <= (UNIX_TIMESTAMP() - 3600)
-                AND check_group in (0,1,2,22,23,15,16) 
+                AND check_group in (0,1,2,15,16) 
             ORDER BY check_timestamp ASC
         """
         return await MySQLPool.fetchall(
@@ -545,7 +546,7 @@ class UserAccountManager:
         stage = "initializing"
 
         try:
-            print(f"Telethon version: {telethon.__version__}")
+            print(f" [548] Telethon version: {telethon.__version__}")
 
             if not user_client.is_connected():
                 await user_client.connect()
@@ -614,7 +615,7 @@ class UserAccountManager:
         except RPCError as e:
             print(f"❌ Stage: {stage}")
             print(f"Error type: {type(e).__name__}")
-            print(f"Error: {e}")
+            print(f"Return Value : {e}")
             return e
 
 
@@ -711,14 +712,14 @@ class UserAccountManager:
                     bot_info,
                 )
 
-            print(f"❗️ User is not authorized, starting the login process...  {bot_title}  {phone_number} ,bot_id= {bot_info.get('bot_id')} ", flush=True)
-            print(f"\n{bot_info.get('api_url')}\n",flush=True)
+            print(f"❗️ [714] User is not authorized, starting the login process...  {bot_title}  {phone_number} ,bot_id= {bot_info.get('bot_id')} ", flush=True)
+            print(f"\nURL:{bot_info.get('api_url')}\n",flush=True)
             try:
                 if login_method == 'qrcode':
                     result = await self.tg_qrcode_login(user_client, pw2fa)
-                    print("使用 QR code 登录", flush=True)
+                    print("[719]使用 QR code 登录", flush=True)
                 else:
-                    print("使用电话登录", flush=True)
+                    print("[721]使用电话登录", flush=True)
                     result = await self.tg_login(user_client, phone_number, pw2fa)
             except Exception as exc:
                 await user_client.disconnect()
@@ -733,12 +734,7 @@ class UserAccountManager:
                     f"Telegram 限制發送驗證碼，需等待 {result.seconds} 秒後再試"
                 )
                 return None, 0, bot_info
-            elif isinstance(result, RPCError):
-                await user_client.disconnect()
-                bot_info['check_status'] = (
-                    f"Telegram 登录失败: {type(result).__name__}: {result}"
-                )
-                return None, 0, bot_info
+
             elif "has been banned from" in str(result):
                 print(f"❌ 该用户已被封禁。{bot_info.get('bot_title')}", flush=True)
                 bot_info['check_status'] = "該用戶已被封禁"
@@ -767,6 +763,13 @@ class UserAccountManager:
 
 
                 # return None, 0, bot_info            
+            elif isinstance(result, RPCError):
+                print(f"[736] RPCError occurred: {result}", flush=True)
+                await user_client.disconnect()
+                bot_info['check_status'] = (
+                    f"Telegram 登录失败: {type(result).__name__}: {result}"
+                )
+                return None, 0, bot_info
             elif result:
                 if not await user_client.is_user_authorized():
                     await user_client.disconnect()
@@ -802,7 +805,7 @@ class UserAccountManager:
             print(f"✅ 已登入 {bot_info.get('bot_title')}，bot_id={bot_info.get('bot_id')}，phone={bot_info.get('phone')}", flush=True)
 
             if bot_info.get('api_url'):
-                print(f"\n{bot_info.get('api_url')}\n")
+                print(f"\nURL： {bot_info.get('api_url')}\n")
 
             bot_info['check_status'] = "已登入"
 
@@ -981,11 +984,6 @@ class UserAccountManager:
         pw2fa: str | None = None,
         login_method: str = "phone",
     ) -> None:
-        TARGET_USER_ID = SharedConfig.get("key_man_id")
-        topic_id = bot_info.get("topic_id")
-        response_state = ""
-        global_response_state = "✅"
-
         work_status = bot_info.get("work_status","free")
         user_client, status_code, new_bot_info = await self.login_bot(bot_info, pw2fa, login_method)
 
@@ -998,11 +996,70 @@ class UserAccountManager:
 
 
         if status_code != 1 or user_client is None:
-            print(f"❌登入失敗: {new_bot_info.get('check_status')}", flush=True)
+            print(f"❌ status_code {status_code} / 登入失敗: {new_bot_info.get('check_status')}", flush=True)
             if status_code == 4:
                 work_status = "ban"
 
         else:
+            work_status = await self._check_connected_userbot(
+                user_client, bot_info, new_bot_info, work_status, pw2fa, default_pw2fa,
+            )
+
+        new_bot_info['check_timestamp'] = int(time.time())
+
+        await self._notify_abnormal_work_status(work_status, new_bot_info)
+
+        if new_bot_info.get("bot_id") is not None:
+
+            await MySQLPool.execute(
+                "INSERT INTO `bot` "
+                "(`bot_id`, `bot_token`, `bot_name`, `bot_root`, `user_id`, `bot_title`, `phone`, "
+                "`api_id`, `api_hash`, `topic_id`, `work_status`, `check_timestamp`, `check_status`, `api_url`) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+                "ON DUPLICATE KEY UPDATE "
+                "`bot_token` = VALUES(`bot_token`), "
+                "`bot_name` = VALUES(`bot_name`), "
+                "`bot_root` = VALUES(`bot_root`), "
+                "`user_id` = VALUES(`user_id`), "
+                "`bot_title` = VALUES(`bot_title`), "
+                "`phone` = VALUES(`phone`), "
+                "`api_id` = VALUES(`api_id`), "
+                "`api_hash` = VALUES(`api_hash`), "
+                "`topic_id` = VALUES(`topic_id`), "
+                "`check_timestamp` = VALUES(`check_timestamp`), "
+                "`check_status` = VALUES(`check_status`), "
+                "`work_status` = VALUES(`work_status`)",
+                (
+                    new_bot_info["bot_id"],
+                    new_bot_info.get("bot_token", ""),
+                    new_bot_info.get("bot_name"),
+                    new_bot_info.get("bot_root"),
+                    new_bot_info.get("user_id"),
+                    new_bot_info.get("bot_title", ""),
+                    new_bot_info.get("phone"),
+                    new_bot_info.get("api_id"),
+                    new_bot_info.get("api_hash"),
+                    new_bot_info.get("topic_id"),
+                    work_status,
+                    new_bot_info["check_timestamp"],
+                    new_bot_info.get("check_status", ""),
+                    new_bot_info.get("api_url", ""),
+                ),
+                error_tag="userbot.upsert_check_timestamp",
+                raise_on_error=True,
+            )
+
+    async def _check_connected_userbot(
+        self, user_client: TelegramClient, bot_info: dict[str, Any],
+        new_bot_info: dict[str, Any], work_status: str,
+        pw2fa: str | None, default_pw2fa: str | None,
+    ) -> str:
+        topic_id = bot_info.get("topic_id")
+        response_state = ""
+        global_response_state = "✅"
+
+        try:
+            TARGET_USER_ID = SharedConfig.get("key_man_id")
             try:
                 me = await user_client.get_me()
                 if me is None:
@@ -1030,15 +1087,15 @@ class UserAccountManager:
 
 
                     try:
-                        result = await user_client(ImportContactsRequest([contact]))
+                        await user_client(ImportContactsRequest([contact]))
                     except Exception as e:
-                        
                         if "FROZEN_METHOD_INVALID" in str(e) or " frozen accounts" in str(e):
-                            new_bot_info["work_status"] = 'frozen'
                             work_status = "frozen"
+                            new_bot_info["work_status"] = work_status
+                            new_bot_info["check_status"] = str(e)
                             print(f"❌ 🧊 账号冻结: {e}")
-                        else:
-                            print(f"❌ 更新失败(ImportContactsRequest): {e}")
+                            return work_status
+                        print(f"❌ 更新失败(ImportContactsRequest): {e}")
                         
 
                     if bot_info.get('topic_id') is None:
@@ -1188,10 +1245,14 @@ class UserAccountManager:
                     # print(f"raw_text={response.raw_text}", flush=True)
                     response_text = str(response.raw_text or "").strip()
                     if "Good news" in response_text:
-                        response_state += f"✅ Spam: No\n"
+                        spam_status = "✅ Spam: No"
+                       
                     else:
+                        spam_status = f"❌ Spam: {response_text}"
                         global_response_state = "⚠️"
-                        response_state += f"❌ Spam: {response_text}\n"
+                       
+                    print(f"[1198] Spam status: {spam_status}", flush=True)
+                    response_state += f"{spam_status}\n"
 
                     CREATE_GROUP_BOTS = ["@noexists666bot", "@deletedaccount4664555bot"]
 
@@ -1203,9 +1264,18 @@ class UserAccountManager:
                     )
                     if "create failed:" in str(create_group_result):
                         global_response_state = "⚠️"
-                        response_state += f"❌ Create Group\n"
+                        
+                        
+                        create_group_result = f"❌ Create Group"
+                        
+
                     else:
-                        response_state += f"✅ Create Group\n"
+                       
+                        create_group_result = f"✅ Create Group"
+
+                    print(f"[1211] Create group result: {create_group_result}", flush=True)
+
+                    response_state += f"{create_group_result}\n"
                     # print(f"create_group_result={create_group_result}", flush=True)
 
 
@@ -1323,65 +1393,22 @@ class UserAccountManager:
                 )
                 print(f"❌ {new_bot_info['check_status']}")
 
-            finally:
-                try:
-                    await self.send_account_topic_response(
-                        user_client,
-                        topic_id,
-                        f"{global_response_state}\n{response_state}",
-                    )
-                except Exception as exc:
-                    print(f"❌ 發送帳號主題狀態失敗: {exc}", flush=True)
-                finally:
-                    await user_client.disconnect()
-
-        new_bot_info['check_timestamp'] = int(time.time())
-
-        await self._notify_abnormal_work_status(work_status, new_bot_info)
-
-
-
-
-
-        if(new_bot_info.get("bot_id") is not None):
-
-            await MySQLPool.execute(
-                "INSERT INTO `bot` "
-                "(`bot_id`, `bot_token`, `bot_name`, `bot_root`, `user_id`, `bot_title`, `phone`, "
-                "`api_id`, `api_hash`, `topic_id`, `work_status`, `check_timestamp`, `check_status`, `api_url`) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
-                "ON DUPLICATE KEY UPDATE "
-                "`bot_token` = VALUES(`bot_token`), "
-                "`bot_name` = VALUES(`bot_name`), "
-                "`bot_root` = VALUES(`bot_root`), "
-                "`user_id` = VALUES(`user_id`), "
-                "`bot_title` = VALUES(`bot_title`), "
-                "`phone` = VALUES(`phone`), "
-                "`api_id` = VALUES(`api_id`), "
-                "`api_hash` = VALUES(`api_hash`), "
-                "`topic_id` = VALUES(`topic_id`), "
-                "`check_timestamp` = VALUES(`check_timestamp`), "
-                "`check_status` = VALUES(`check_status`), "
-                "`work_status` = VALUES(`work_status`)",
-                (
-                    new_bot_info["bot_id"],
-                    new_bot_info.get("bot_token", ""),
-                    new_bot_info.get("bot_name"),
-                    new_bot_info.get("bot_root"),
-                    new_bot_info.get("user_id"),
-                    new_bot_info.get("bot_title", ""),
-                    new_bot_info.get("phone"),
-                    new_bot_info.get("api_id"),
-                    new_bot_info.get("api_hash"),
-                    new_bot_info.get("topic_id"),
-                    work_status,
-                    new_bot_info["check_timestamp"],
-                    new_bot_info.get("check_status", ""),
-                    new_bot_info.get("api_url", ""),
-                ),
-                error_tag="userbot.upsert_check_timestamp",
-                raise_on_error=True,
-            )
+            try:
+                await self.send_account_topic_response(
+                    user_client,
+                    topic_id,
+                    f"{global_response_state}\n{response_state}",
+                )
+            except Exception as exc:
+                print(f"❌ 發送帳號主題狀態失敗: {exc}", flush=True)
+            return work_status
+        finally:
+            try:
+                await user_client.disconnect()
+            except Exception as exc:
+                if work_status != "frozen":
+                    raise
+                print(f"❌ 中斷帳號連線失敗: {exc}", flush=True)
 
     async def check_all_userbot(self, config: dict[str, Any] | None = None) -> None:
 

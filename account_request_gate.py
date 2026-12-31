@@ -5,11 +5,16 @@ hold the outer request's lock. Only the failed RPC is retried (also for batches)
 """
 import asyncio
 from contextvars import ContextVar
-import fcntl
+import errno
 import json
 import os
 from pathlib import Path
 from weakref import WeakKeyDictionary
+
+if os.name == 'nt':
+    import msvcrt
+else:
+    import fcntl
 
 from telethon import TelegramClient
 from telethon import utils as telethon_utils
@@ -20,6 +25,22 @@ RPC_CONTEXT = ContextVar('account_rpc_context', default={})
 _gates = WeakKeyDictionary()
 
 
+def _try_lock_account(handle):
+    """Try once to lock the account until the caller closes the file."""
+    try:
+        if os.name == 'nt':
+            # Every process locks the same byte, even when the file is empty.
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        if exc.errno in (errno.EACCES, errno.EAGAIN):
+            return False
+        raise
+    return True
+
+
 class AccountRequestGate(TelethonRequestGate):
     def __init__(self, path, **kwargs):
         super().__init__(MediaJobStore(path), **kwargs)
@@ -27,16 +48,11 @@ class AccountRequestGate(TelethonRequestGate):
         self.process_lock = asyncio.Lock()
 
     async def call(self, method, *args, **kwargs):
-        # flock is shared by independent processes using this same local volume.
         # Never block the event loop while another process holds the account.
         async with self.process_lock:
-            with self.path.with_suffix('.lock').open('a') as handle:
-                while True:
-                    try:
-                        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        break
-                    except BlockingIOError:
-                        await asyncio.sleep(0.2)
+            with self.path.with_suffix('.lock').open('a+b') as handle:
+                while not _try_lock_account(handle):
+                    await asyncio.sleep(0.2)
                 try:
                     self.cooldown_until = max(
                         self.cooldown_until, self.store.get_setting('cooldown_until'))
@@ -47,10 +63,7 @@ class AccountRequestGate(TelethonRequestGate):
                         self.next_request, self.store.get_setting('next_request'))
                     return await super().call(method, *args, **kwargs)
                 finally:
-                    try:
-                        self.store.set_setting('next_request', self.next_request)
-                    finally:
-                        fcntl.flock(handle, fcntl.LOCK_UN)
+                    self.store.set_setting('next_request', self.next_request)
 
 
 class _GatedSender:

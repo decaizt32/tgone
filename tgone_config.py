@@ -9,7 +9,7 @@ from shared_config import SharedConfig  # noqa: E402
 SharedConfig.load(True)
 
 CONTROL_CHAT_ID = -1004237132658
-CONTROL_TOPIC_ID = int(SharedConfig.get("board_id", 0),0)
+CONTROL_TOPIC_ID = int(str(SharedConfig.get("board_id") or 0), 0)
 
 
 BOT_MODE = os.getenv("BOT_MODE", "webhook").lower()

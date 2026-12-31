@@ -421,6 +421,8 @@ async def run_telethon_bot(
                     if bot['check_group'] == 2 or bot['check_group'] == 18:
                         tasks.append(AIBot.gaoren1231212_bot)
                         tasks.append(AIBot.myai_01_bot)
+                        tasks.append(AIBot.LiteAI_ai)
+                        
                     tasks.extend([                        
                         AIBot.onyx_kfuhflrbot,
                         AIBot.cyberfreeplay001bot,
@@ -432,7 +434,6 @@ async def run_telethon_bot(
                         AIBot.xhgsgk_bot,
                         AIBot.dkeiwfBot,
                         AIBot.HuyaAgent5bot,
-                        AIBot.LiteAI_ai,
                     ])
 
                     for task in tasks:
